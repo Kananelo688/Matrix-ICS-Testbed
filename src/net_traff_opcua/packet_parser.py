@@ -161,7 +161,7 @@ _UNKNOWN_CHANNEL:str = "Unknown"
 # Channel look-up dict
 _CHANNEL_LOOKUP:dict[frozenset,str] = {}
 for pair in _CHANNELS:
-    _CHANNEL_LOOKUP[frozenset(pair)] = f"{pair[0]} <-> {pair[1]}"
+    _CHANNEL_LOOKUP[frozenset(pair)] = f"{pair[0]} - {pair[1]}"
 
 # Protocol names
 _PROTO_NAMES = {

@@ -1,0 +1,149 @@
+"""
+packet_gatling - backup file
+
+MATRIX Testbed - Network Traffic OPC-UA Client
+Inductive Automation Ignition - Historian
+
+OVERVIEW
+    This library takes an array of JSON strings (one network packet per string),
+    and saves them to the `packet_capture` table.
+
+MODULE USAGE
+    To use this library inside gateway scripts, use these functions:
+
+    `ingest_array(channel, input_array)`
+        Accepts an array of JSON-encoded packets, and writes them to the `packet_capture` table.
+        Args:
+            channel (str): The channel (two participants) involved in the packet
+            input_array: The node value (a qualified value holding an array of strings)
+
+    Example:
+        packet_gatling.ingest_array("SCADA - Middleware", currentValue)
+
+Author : MATRIX / Intelligent Connectivity Group - UCT
+"""
+
+# IMPORTS ================================
+
+# Debugging
+from system.util import getLogger
+
+# External
+import json
+from java.util import Date
+from system.db import runPrepUpdate
+from system.util import getGlobals
+
+# CONSTANTS ================================
+
+# Debugging
+_LOGGER = getLogger("event.ingestor")
+
+# Fields of Network Packet,
+# which are both the JSON keys and the database column names,
+# with their defaults (used when a value is missing or `null`)
+_FIELDS = [
+    ("timestamp", 0.0),  # Double
+    ("length", 0),       # UInt32
+    ("src_mac", ""),     # String
+    ("dst_mac", ""),     # String
+    ("src_name", ""),    # String
+    ("dst_name", ""),    # String
+    ("src_ip", ""),      # String
+    ("dst_ip", ""),      # String
+    ("protocol", ""),    # String
+    ("src_port", 0),     # UInt16
+    ("dst_port", 0),     # UInt16
+]
+_IDX_KEY = 0      # index of JSON key / database column name, in above
+_IDX_DEFAULT = 1  # index of default value, in above
+
+# Database Connection
+_DB_CONN = "MATRIX_Historian_Connection"
+_TABLE = "packet_capture"
+
+# Key of Last Timestamp in Globals
+_STATE_KEY = "subms_event_last_ts_ms"
+
+# SQL statement (the same for every row, so it's built once)
+_COLUMNS = ["idx", "channel"] + [entry[_IDX_KEY] for entry in _FIELDS]
+_SQL = ("INSERT INTO " + _TABLE + " (" + ", ".join(_COLUMNS) + ")\n"
+        + "VALUES (" + ", ".join(["?"] * len(_COLUMNS)) + ");")
+
+# HELPER FUNCTIONS ================================
+
+def _next_synthetic_ts(step_ms=1):
+    """
+    Gets the next synthetic timestamp
+    Args:
+        step_ms: The value by which to increment the previous timestamp
+    Returns:
+        The next timestamp
+    """
+    # Get previous synthetic timestamp
+    global_vars = getGlobals()
+    last_ts = global_vars.get(_STATE_KEY)
+    if last_ts is None:  # if the timestamp hasn't been initialised yet (after Gateway or Script reset)
+        last_ts = long(system.date.toMillis(system.date.now()))
+
+    # Determine, record, and return the next timestamp
+    next_ts = long(last_ts) + long(step_ms)
+    global_vars[_STATE_KEY] = next_ts
+    return Date(next_ts)
+
+def _extract_fields(packet_json):
+    """
+    Extracts the fields of a JSON-encoded packet
+    Args:
+        packet_json (str): The JSON string for one packet
+    Returns:
+        list: The field values, in the order of `_FIELDS`
+    Raises:
+        ValueError: If the string isn't a valid JSON object
+    """
+    packet = json.loads(packet_json)
+    if not isinstance(packet, dict):
+        raise ValueError("JSON value is not an object")
+
+    fields = []
+    for entry in _FIELDS:
+        value = packet.get(entry[_IDX_KEY])
+        if value is None:  # missing key, or `null`
+            value = entry[_IDX_DEFAULT]
+        fields.append(value)
+    return fields
+
+# API FUNCTIONS ================================
+
+def ingest_array(channel, input_array):
+    """
+    Accepts an array of JSON-encoded packets, and writes them to the `packet_capture` table.
+    Args:
+        channel (str): The channel (two participants) involved in the packet
+        input_array: The node value (a qualified value holding an array of strings)
+    """
+    _LOGGER.info("(%s | 0/3) Triggered" % (str(channel)))
+
+    # Validate
+    if (input_array is None) or (not input_array.quality.isGood()):
+        return
+    _LOGGER.info("(%s | 1/3) Validated" % (str(channel)))
+
+    # Extract items
+    items = input_array.value
+    if not items:
+        return
+    _LOGGER.info("(%s | 2/3) %d items extracted" % (str(channel), len(items)))
+
+    # Insert each packet
+    inserted = 0
+    for packet_json in items:
+        try:
+            fields = _extract_fields(packet_json)
+        except Exception as e:
+            _LOGGER.error("(%s) Skipping bad packet string (%s): %s" % (str(channel), str(e), repr(packet_json)))
+            continue
+        synth_ts = _next_synthetic_ts()
+        runPrepUpdate(_SQL, [synth_ts, str(channel)] + fields, database=_DB_CONN)
+        inserted += 1
+    _LOGGER.info("(%s | 3/3) Inserted %d of %d packets" % (str(channel), inserted, len(items)))

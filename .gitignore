@@ -3,3 +3,4 @@ Literature/
 experiment-scripts/
 database/
 __pycache__/
+.venv/

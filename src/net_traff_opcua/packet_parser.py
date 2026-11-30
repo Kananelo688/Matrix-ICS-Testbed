@@ -22,19 +22,19 @@ CLI USAGE
     
     The `recipient_program` must expect JSON strings, in the format shown below:
     {
-        "channel": ...,
+        "channel" (str): ...,
         "packet": {
-            "timestamp": ...,
-            "length": ...,
-            "src_mac": ...,
-            "dst_mac": ...,
-            "src_name": ...,
-            "dst_name": ...,
-            "src_ip": ...,
-            "dst_ip": ...,
-            "protocol": ...,
-            "src_port": ...,
-            "dst_port": ...,
+            "timestamp" (float): ...,
+            "length " (int): ...,
+            "src_mac" (str): ...,
+            "dst_mac" (str): ...,
+            "src_name" (str): ...,
+            "dst_name" (str): ...,
+            "src_ip" (str): ...,
+            "dst_ip" (str): ...,
+            "protocol" (str): ...,
+            "src_port" (int): ...,
+            "dst_port" (int): ...,
         }
     }
 
@@ -286,7 +286,7 @@ def _parse_packet(timestamp:float, buffer:bytes) -> tuple[PacketInfo,str]|None:
 
     # Initialise packet information
     info = PacketInfo(
-        timestamp=timestamp,
+        timestamp=float(timestamp),
         length=len(buffer),
         src_mac=_format_mac(eth.src),
         dst_mac=_format_mac(eth.dst),

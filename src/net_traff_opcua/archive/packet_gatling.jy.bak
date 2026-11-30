@@ -1,0 +1,143 @@
+"""
+packet_gatling - backup file
+
+MATRIX Testbed - Network Traffic OPC-UA Client
+Inductive Automation Ignition - Historian
+
+OVERVIEW
+    This library takes an array of network packet-structs, and saves them to the `packet_capture` table.
+
+MODULE USAGE
+    To use this library inside gateway scripts, use these functions:
+
+    `ingest_array(channel, input_array)`
+        Accepts an array of packet structs, and writes them to the `packet_capture` table.
+        Args:
+            channel (str): The channel (two participants) involved in the packet
+            input_array: The node value
+
+    Example:
+        packet_gatling.ingest_array("SCADA - Middleware", currentValue)
+
+Author : MATRIX / Intelligent Connectivity Group - UCT
+"""
+
+# IMPORTS ================================
+
+# Debugging
+from system.util import getLogger
+
+# External
+from java.util import Date
+from system.db import runPrepUpdate
+from system.util import getGlobals
+
+# CONSTANTS ================================
+
+# Debugging
+_LOGGER = getLogger("event.ingestor")
+
+# Fields of Network Packet Struct,
+# with their database names,
+# and their defaults
+_FIELDS = [
+    ("Timestamp", "timestamp", 0.0),  # Double
+    ("Length", "length", 0),          # UInt32
+    ("SrcMac", "src_mac", ""),        # String
+    ("DstMac", "dst_mac", ""),        # String
+    ("SrcName", "src_name", ""),      # String
+    ("DstName", "dst_name", ""),      # String
+    ("SrcIp", "src_ip", ""),          # String
+    ("DstIp", "dst_ip", ""),          # String
+    ("Protocol", "protocol", ""),     # String
+    ("SrcPort", "src_port", 0),       # UInt16
+    ("DstPort", "dst_port", 0),       # UInt16
+]
+_IDX_STRUCT = 0   # index of struct member name, in above
+_IDX_DB = 1       # index of database field name, in above
+_IDX_DEFAULT = 2  # index of default value, in above
+
+# Database Connection
+_DB_CONN = "MATRIX_Historian_Connection"
+_TABLE = "packet_capture"
+
+# Key of Last Timestamp in Globals
+_STATE_KEY = "subms_event_last_ts_ms"
+
+# HELPER FUNCTIONS ================================
+
+def _next_synthetic_ts(step_ms=1):
+    """
+    Gets the next synthetic timestamp
+    Args:
+        step_ms: The value by which to increment the previous timestamp
+    Returns:
+        The next timestamp
+    """
+    # Get previous synthetic timestamp
+    global_vars = getGlobals()
+    last_ts = global_vars.get(_STATE_KEY)
+    if last_ts is None:  # if the timestamp hasn't been initialised yet (after Gateway or Script reset)
+        last_ts = long(system.date.toMillis(system.date.now()))
+
+    # Determine, record, and return the next timestamp
+    next_ts = long(last_ts) + long(step_ms)
+    global_vars[_STATE_KEY] = next_ts
+    return Date(next_ts)
+
+def _extract_fields(struct):
+    """
+    Extracts the fields of a packet struct
+    Args:
+        struct: The packet struct to parse
+    Returns:
+        list: The field values
+    """
+    # Extract structs
+    if isinstance(struct, dict):
+        fields = []
+        for entry in _FIELDS:
+            field_key = entry[_IDX_STRUCT]
+            fields.append(struct.get(field_key, entry[_IDX_DEFAULT]))
+        return fields
+
+    # Create default
+    defaults = []
+    for entry in _FIELDS:
+        defaults.append(entry[_IDX_DEFAULT])
+    return defaults
+
+# API FUNCTIONS ================================
+
+def ingest_array(channel, input_array):
+    """
+    Accepts an array of packet structs, and writes them to the `packet_capture` table.
+    Args:
+        channel (str): The channel (two participants) involved in the packet
+        input_array: The node value
+    """
+    _LOGGER.info("(%s | 0/4) Triggered" % (str(channel)))
+    
+    # Validate
+    if (input_array is None) or (not input_array.quality.isGood()):
+        return
+    _LOGGER.info("(%s | 1/4) Validated" % (str(channel)))
+
+    # Extract items
+    items = input_array.value
+    if not items:
+        return
+    _LOGGER.info("(%s | 2/4) Items extracted" % (str(channel)))
+
+    db_fields = ["idx", "channel"]
+    for entry in _FIELDS:
+        db_fields.append(entry[_IDX_DB])
+    sql = "INSERT INTO " + _TABLE + " (" + ", ".join(db_fields) + ")\n"
+    sql += "VALUES (" + ", ".join(["?"] * (len(_FIELDS) + 2)) + ");"
+    _LOGGER.info("(%s | 3/4) SQL constructed" % (str(channel)))
+
+    for struct in items:
+        synth_ts = _next_synthetic_ts()
+        fields = _extract_fields(struct)
+        runPrepUpdate(sql, [synth_ts, str(channel)] + fields, database=_DB_CONN)
+    _LOGGER.info("(%s | 4/4) Inserted and completed" % (str(channel)))

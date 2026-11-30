@@ -1,4 +1,4 @@
-# MATRIX-ICS-TESTBED - SCADA Layer
+# MATRIX-ICS-TESTBED - Network Traffic OPC-UA Server
 
 # Table of Contents
 - [Overview](#overview)
@@ -9,12 +9,29 @@
     - [Packet Parser](#packet-parser)
 
 # Overview
-This subsystem monitors the network traffic at an interface (we recommend connecting it to a SPAN port),
-and publishes the network traffic information via an OPC-UA server. Each network channel (a predefined destination and source IP/MAC, and vice versa)
-is listed as its own OPC-UA variable node. The node stores a buffer of the network packets, which gets updated when:
+This subsystem monitors the network traffic at an interface (we recommend connecting it to a SPAN port), and publishes the network traffic information via an OPC-UA server. Each network channel (a predefined destination and source IP/MAC, and vice versa) is listed as its own OPC-UA variable node. The node holds an array of strings, where each string is one packet, encoded as a JSON object (see format below).<br>
+```json
+{
+    "timestamp" (float): ...,
+    "length " (int): ...,
+    "src_mac" (str): ...,
+    "dst_mac" (str): ...,
+    "src_name" (str): ...,
+    "dst_name" (str): ...,
+    "src_ip" (str): ...,
+    "dst_ip" (str): ...,
+    "protocol" (str): ...,
+    "src_port" (int): ...,
+    "dst_port" (int): ...,
+}
+```
+
+The node's value gets updated when:
 - a new batch of 100 packets is available to be published
-- a packet hasn't been published for over 2 seconds, triggering the entire channel to be published
-- the packet stream from `dumpcap` fails/terminates, so the remaining packets are published
+- a packet hasn't been published for over 5 seconds,
+    triggering the entire channel to be published
+- the packet stream from `dumpcap` fails/terminates,
+    so the remaining packets are published
 
 Packets are also saved to a classic `.pcap` file, in case using that for later analysis is easier.
 
@@ -37,8 +54,10 @@ The optional flags for the invocation are:
 # File Tree
 ```
 net_traff_opcua/
+┣━ archive/ # older versions of files that be experimented with later
 ┣━ network_monitor.py # monitors network traffic via a SPAN port
 ┣━ opcua_server.py # runs the OPC-UA server using information from the other two modules
+┣━ packet_gatling.jy.bak # backup file for the custom library for the Ignition gateway script
 ┣━ packet_parser.py # parses a packet stream into OPC-UA nodes
 ┣━ README.md # this file
 ┗━ requirements_net_traff_opcua.txt # python dependencies for the SCADA layer
@@ -140,19 +159,19 @@ packet_stream | python packet_parser.py | recipient_program
 The `recipient_program` must expect JSON strings, in the format shown below:
 ```json
 {
-    "channel": ...,
+    "channel" (str): ...,
     "packet": {
-        "timestamp": ...,
-        "length": ...,
-        "src_mac": ...,
-        "dst_mac": ...,
-        "src_name": ...,
-        "dst_name": ...,
-        "src_ip": ...,
-        "dst_ip": ...,
-        "protocol": ...,
-        "src_port": ...,
-        "dst_port": ...,
+        "timestamp" (float): ...,
+        "length " (int): ...,
+        "src_mac" (str): ...,
+        "dst_mac" (str): ...,
+        "src_name" (str): ...,
+        "dst_name" (str): ...,
+        "src_ip" (str): ...,
+        "dst_ip" (str): ...,
+        "protocol" (str): ...,
+        "src_port" (int): ...,
+        "dst_port" (int): ...,
     }
 }
 ```

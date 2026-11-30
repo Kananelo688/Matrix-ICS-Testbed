@@ -10,14 +10,22 @@ OVERVIEW
     network traffic information via an OPC-UA server.
     Each network channel (a predefined destination and source IP/MAC,
     and vice versa) is listed as its own OPC-UA variable node.
-    The node stores a buffer of the network packets, which gets updated when:
+    The node holds an array of strings, where each string is one packet,
+    encoded as a JSON object (see PACKET FORMAT below).
+    The node's value gets updated when:
     - a new batch of 100 packets is available to be published
-    - a packet hasn't been published for over 2 seconds,
+    - a packet hasn't been published for over 5 seconds,
         triggering the entire channel to be published
     - the packet stream from `dumpcap` fails/terminates,
         so the remaining packets are published
 
     Packets are also saved to a classic `.pcap` file, in case using that for later analysis is easier.
+
+PACKET FORMAT
+    Every array element is a compact JSON object, with these keys:
+        timestamp (float), length (int), src_mac, dst_mac, src_name, dst_name,
+        src_ip, dst_ip, protocol (string), src_port, dst_port (int)
+    Fields that don't apply to a packet (e.g. ports on ARP packets) are `null`.
 
 CLI USAGE
     To run this subsystem, use:
@@ -36,11 +44,11 @@ Author : MATRIX / Intelligent Connectivity Group - UCT
 
 # External
 import asyncio
+import json
 import threading
 import traceback
 from dataclasses import asdict
 from asyncua import Server, ua
-from asyncua.common.structures104 import new_struct, new_struct_field
 import time
 
 # Internal
@@ -52,23 +60,8 @@ import packet_parser as pp
 _ENDPOINT_URL = "opc.tcp://0.0.0.0:4841/net_traff_opcua/"
 _NAMESPACE_URI = "urn:uct_eee_matrix:net_traff_opcua"
 _BATCH_SIZE = 100 # size of buffer for OPC-UA nodes
-_FLUSH_TIMEOUT = 2.0 # maximum time in seconds for a partially filled batch to wait, until it's flushed
+_FLUSH_TIMEOUT = 5.0 # maximum time in seconds for a partially filled batch to wait, until it's flushed
 _CHECK_INTERVAL = 0.5 # how often to check for timeouts when no packets arrive, in seconds
-
-# OPC-UA struct fields: (OPC-UA name, `PacketInfo`` key, type, default for missing values)
-_FIELDS = [
-    ("Timestamp",   "timestamp",    ua.VariantType.Double,  0.0),
-    ("Length",      "length",       ua.VariantType.UInt32,  0),
-    ("SrcMac",      "src_mac",      ua.VariantType.String,  ""),
-    ("DstMac",      "dst_mac",      ua.VariantType.String,  ""),
-    ("SrcName",     "src_name",     ua.VariantType.String,  ""),
-    ("DstName",     "dst_name",     ua.VariantType.String,  ""),
-    ("SrcIp",       "src_ip",       ua.VariantType.String,  ""),
-    ("DstIp",       "dst_ip",       ua.VariantType.String,  ""),
-    ("Protocol",    "protocol",     ua.VariantType.String,  ""),
-    ("SrcPort",     "src_port",     ua.VariantType.UInt16,  0),
-    ("DstPort",     "dst_port",     ua.VariantType.UInt16,  0),
-]
 
 # HELPER FUNCTIONS ================================
 
@@ -98,30 +91,16 @@ def _capture_worker(loop:asyncio.AbstractEventLoop, queue:asyncio.Queue, handler
         except RuntimeError:
             pass # event loop already closed (normal during shutdown)
 
-def _to_record(packet:pp.PacketInfo) -> "ua.PacketRecord":
+def _to_json(packet:pp.PacketInfo) -> str:
     """
-    Converts one parsed-packet `dict` into a `PacketRecord` struct instance
+    Converts one parsed packet into a compact JSON string.
+    Missing values are kept as `null`; the client decides which defaults to use.
     Args:
         packet (PacketInfo): The packet information
     Returns:
-        asyncua.ua.PacketRecord: The packet information formatted as a `PacketRecord`
+        str: The packet as a JSON object (pure ASCII)
     """
-    # Convert data class to a dictionary
-    packet_dict = asdict(packet)
-
-    # Create the struct
-    record = ua.PacketRecord()
-
-    # Transfer each field/member
-    for ua_name, key, variant_type, default in _FIELDS:
-        value = packet_dict.get(key)
-        if value is None:
-            setattr(record, ua_name, default) # set to default value
-        else:
-            setattr(record, ua_name, value) # use the given value
-    
-    # Return
-    return record
+    return json.dumps(asdict(packet), separators=(",", ":"))
 
 # API FUNCTIONS ================================
 
@@ -138,16 +117,9 @@ async def main():
     server.set_endpoint(_ENDPOINT_URL)
     idx = await server.register_namespace(_NAMESPACE_URI)
 
-    # Define struct type in the server
-    struct_fields = []
-    for ua_name, key, variant_type, default in _FIELDS:
-        struct_fields.append(new_struct_field(ua_name, variant_type))
-    struct_node, struct_encoding = await new_struct(server, idx, "PacketRecord", struct_fields) # create the new struct
-    await server.load_data_type_definitions() # update definitions
-
     # Create channels (variable nodes)
     channels_obj = await server.nodes.objects.add_object(idx, "Channels")
-    buffers = {} # channel name -> list of records (placeholder batching)
+    buffers = {} # channel name -> list of JSON strings (placeholder batching)
     variables = {} # channel name -> variable node
     first_seen = {} # channel name -> time when the oldest buffered packet arrived
     for channel in pp.get_channels():
@@ -155,9 +127,7 @@ async def main():
         variables[channel] = await channels_obj.add_variable(
             idx,
             channel,
-            [], # initially an empty array
-            varianttype=ua.VariantType.ExtensionObject,
-            datatype=struct_node.nodeid,
+            ua.Variant([], ua.VariantType.String) # initially an empty array of strings
         )
 
     async def flush(channel:str):
@@ -176,7 +146,8 @@ async def main():
 
         # Publish
         if batch: # the batch has elements
-            await variables[channel].write_value(ua.Variant(batch, ua.VariantType.ExtensionObject))
+            await variables[channel].write_value(ua.Variant(batch, ua.VariantType.String))
+            print(f"Published {len(batch)} packets to channel '{channel}'")
 
     try:
         async with server:
@@ -199,7 +170,7 @@ async def main():
                     packet, channel = item
                     if not buffers[channel]: # first packet of a new batch
                         first_seen[channel] = time.monotonic()
-                    buffers[channel].append(_to_record(packet))
+                    buffers[channel].append(_to_json(packet))
 
                     # If the buffer is full
                     if len(buffers[channel]) >= _BATCH_SIZE:
@@ -210,7 +181,7 @@ async def main():
                 for channel, t0 in list(first_seen.items()):
                     if now - t0 >= _FLUSH_TIMEOUT:
                         await flush(channel)
-                
+
     finally:
         nm.stop_packet_capture(dumpcap_handler)
 

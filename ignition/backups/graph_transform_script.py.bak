@@ -1,0 +1,23 @@
+def transform(self, value, quality, timestamp):
+	if not self.view.params.invert or value is None:
+		return value
+
+	col_name = "value"
+
+	# If it's a dataset (common for Tag History bindings)
+	if hasattr(value, "getRowCount") and hasattr(value, "getColumnIndex"):
+		col_idx = value.getColumnIndex(col_name)
+		if col_idx < 0:
+			return value
+		headers = [value.getColumnName(i) for i in range(value.getColumnCount())]
+		rows = []
+		for r in range(value.getRowCount()):
+			row = [value.getValueAt(r, c) for c in range(value.getColumnCount())]
+			val = row[col_idx]
+			if val is not None:
+				row[col_idx] = int(not bool(val))
+			rows.append(row)
+		return system.dataset.toDataSet(headers, rows)
+
+	# Default to just returning the values
+	return value

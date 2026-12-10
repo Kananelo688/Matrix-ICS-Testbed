@@ -1,0 +1,8 @@
+/* Direct stylesheet authoring is an advanced feature. Knowledge of CSS required.*/
+
+/* Clamp Right Docked View width */
+.docked-view-right,
+.docked-view-right > .ia_dock__content {
+    min-width: 10vw !important;
+    max-width: 50vw !important;
+}

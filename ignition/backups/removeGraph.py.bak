@@ -1,0 +1,4 @@
+def onMessageReceived(self, payload):
+	self.view.custom.graphs = [
+        g for g in self.view.custom.graphs if g['tagPath'] != payload['tagPath']
+    ]

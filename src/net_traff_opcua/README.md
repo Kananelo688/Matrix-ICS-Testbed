@@ -57,7 +57,6 @@ net_traff_opcua/
 ┣━ archive/ # older versions of files that be experimented with later
 ┣━ network_monitor.py # monitors network traffic via a SPAN port
 ┣━ opcua_server.py # runs the OPC-UA server using information from the other two modules
-┣━ packet_gatling.jy.bak # backup file for the custom library for the Ignition gateway script
 ┣━ packet_parser.py # parses a packet stream into OPC-UA nodes
 ┣━ README.md # this file
 ┗━ requirements_net_traff_opcua.txt # python dependencies for the SCADA layer

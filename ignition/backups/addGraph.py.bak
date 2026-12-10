@@ -1,0 +1,12 @@
+def onMessageReceived(self, payload):
+    graphs = list(self.view.custom.graphs)
+    path = payload["tagPath"]
+    if any(g["tagPath"] == path for g in graphs):
+        return  # already shown, skip duplicates
+    graphs.append({
+        "tagPath": path,
+        "title": payload.get("title", path),
+        "invert": payload.get("invert", False),
+        "instancePosition": {"basis": "300px", "grow": 1, "shrink": 1}
+    })
+    self.view.custom.graphs = graphs

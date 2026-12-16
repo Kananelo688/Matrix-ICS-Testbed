@@ -1,0 +1,2 @@
+# Python dependencies for managing Ignition historian database
+psycopg[binary]==3.3.10

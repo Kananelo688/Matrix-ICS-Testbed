@@ -8,7 +8,7 @@ OVERVIEW
     This module converts a file or stream of network packets
     into values that can be converted to OPC-UA nodes. It also
     groups the packets into channels (source and destination
-    combinations), where the list of channels are defined as a
+    combinations), where the list of channels is defined as a
     constant inside the source code. It does so by extracting
     the packet parameters using `dpkt`, and returning the packet
     information along with the name of its corresponding channel.
@@ -61,26 +61,39 @@ MODULE USAGE
             reader: The `dpkt` reader
         Yields:
             Iterator[tuple[PacketInfo,str]]: The parseable packets and their channel, from the reader
-
+    
+    You can also make use of the `FlowTracker` class to get general statistics about the traffic of each channel.
+    This class currently supports the following statistics:
+    - bits_per_second
+    - packets_per_second
+    - total_bytes
+    - total_packets
 
     An example, when using `network_monitor.py`, is shown below
     ```
+    import time
     import network_monitor as nm
     import packet_parser as pp
 
     handler = nm.start_packet_capture(iface, "results/run1.pcap", "results/run1_dumpcap.log", stream=True) # get live packet stream
     no_file, reader = pp.open_packet_source(stream=handler.stream) # handler.stream is the tee'd `dumpcap` stdout
     print("Channels: ", ", ".join(pp.get_channels()))
+    tracker = pp.FlowTracker(window=1.0)
 
     try:
         for packet, channel in pp.iter_packets(reader):
-            # blocks until a packet is available
+            # This loop blocks until a packet is available
+            tracker.update(packet, channel)
+            # Print some packet information
             print(channel, packet.timestamp, packet.length)
+            # Print the updated flow information
+            for channel, stats in tracker.snapshot(now=time.time()).items():
+                print(channel, f"{stats.bits_per_second/1e3:.1f} kbit/s")
     except KeyboardInterrupt:
         pass
     finally:
         nm.stop_packet_capture(handler)
-        # note that `no_file` isn't a file pointer, so it doesn't have to be closed
+        # Note that `no_file` isn't a file pointer, so it doesn't have to be closed
     ```
 
 Author : MATRIX / Intelligent Connectivity Group - UCT
@@ -97,6 +110,8 @@ from dataclasses import asdict, dataclass
 import ipaddress
 from typing import BinaryIO, Iterator
 import dpkt
+import threading
+from collections import deque
 
 # TYPES ================================
 
@@ -127,20 +142,33 @@ class PacketInfo:
     src_port:int = None
     dst_port:int = None
 
+@dataclass
+class ChannelStats:
+    """
+    Traffic statistics for one channel (both directions combined).
+    Rates are averaged over the `FlowTracker`'s sliding window
+    """
+    bits_per_second:float = 0.0
+    packets_per_second:float = 0.0
+    total_bytes:int = 0 # since the tracker was created
+    total_packets:int = 0 # since the tracker was created
+
 # CONSTANTS ================================
 
 # Device names
 _NAME_SCADA = "SCADA"
-_NAME_MIDDLEWARE = "Middleware"
+_NAME_MIDDLEWARE_NIC1 = "Middleware NIC1"
+_NAME_MIDDLEWARE_NIC2 = "Middleware NIC2"
 _NAME_SWITCH = "Switch"
-_NAME_SCHNEIDER = "Schneider PLC"
-_NAME_ALLEN_BRADLEY = "Allen-Bradley PLC"
 _NAME_SIEMENS = "Siemens PLC"
+_NAME_ALLEN_BRADLEY = "Allen-Bradley PLC"
+_NAME_SCHNEIDER = "Schneider PLC"
 
 # Known endpoints
 _ENDPOINTS:list[_Endpoint] = [
     _Endpoint(_NAME_SCADA, ip="192.168.100.0/24"),
-    _Endpoint(_NAME_MIDDLEWARE, ip="192.168.100.10"),
+    _Endpoint(_NAME_MIDDLEWARE_NIC1, ip="192.168.50.40"),
+    _Endpoint(_NAME_MIDDLEWARE_NIC2, ip="192.168.100.10"),
     _Endpoint(_NAME_SWITCH, ip="192.168.1.2"),
     _Endpoint(_NAME_SCHNEIDER, ip="192.168.50.50"),
     _Endpoint(_NAME_ALLEN_BRADLEY, ip="192.168.50.20"),
@@ -149,12 +177,12 @@ _ENDPOINTS:list[_Endpoint] = [
 
 # Network channels (order doesn't matter)
 _CHANNELS:list[tuple[str,str]] = [
-    (_NAME_SCADA, _NAME_MIDDLEWARE),
-    (_NAME_MIDDLEWARE, _NAME_SCHNEIDER),
-    (_NAME_MIDDLEWARE, _NAME_ALLEN_BRADLEY),
-    (_NAME_MIDDLEWARE, _NAME_SIEMENS),
-    (_NAME_SCHNEIDER, _NAME_ALLEN_BRADLEY),
-    (_NAME_ALLEN_BRADLEY, _NAME_SIEMENS),
+    (_NAME_SCADA, _NAME_MIDDLEWARE_NIC2),
+    (_NAME_MIDDLEWARE_NIC1, _NAME_SCHNEIDER),
+    (_NAME_MIDDLEWARE_NIC1, _NAME_ALLEN_BRADLEY),
+    (_NAME_MIDDLEWARE_NIC1, _NAME_SIEMENS),
+    (_NAME_SIEMENS, _NAME_ALLEN_BRADLEY),
+    (_NAME_ALLEN_BRADLEY, _NAME_SCHNEIDER),
 ]
 _UNKNOWN_CHANNEL:str = "Unknown"
 
@@ -351,6 +379,116 @@ def iter_packets(reader) -> Iterator[tuple[PacketInfo,str]]:
         info_channel = _parse_packet(timestamp, buffer)
         if info_channel is not None:
             yield info_channel
+# FLOW TRACKING ================================
+
+class FlowTracker:
+    """
+    Tracks the traffic throughput of each channel over a sliding time window.
+    Feed it every packet from `iter_packets` with `update`, and read the rates with `snapshot`.
+    Rates use the packets' capture timestamps rather than the wall clock,
+    so a replayed pcap file gives the same rates as the live capture did.
+    `update` and `snapshot` may be called from different threads
+    """
+    def __init__(self, window:float=1.0):
+        """
+        Args:
+            window (float): Length of the sliding window, in seconds. A longer window gives smoother rates that react more slowly
+        """
+        if window <= 0:
+            raise ValueError("window must be positive")
+        self._window = float(window)
+        self._lock = threading.Lock()
+        self._latest:float|None = None # newest timestamp seen on any channel
+        self._recent:dict[str,deque[tuple[float,int]]] = {} # channel -> (timestamp, bytes) of packets inside the window
+        
+        # Statistics for each channel
+        self._window_bytes:dict[str,int] = {} # channel -> bytes inside the window
+        self._total_bytes:dict[str,int] = {}
+        self._total_packets:dict[str,int] = {}
+        for channel in get_channels(): # every known channel reports, even before its first packet
+            self._add_channel(channel)
+
+    def _add_channel(self, channel:str):
+        """
+        Creates empty counters for a channel
+        Args:
+            channel (str): The channel name
+        """
+        self._recent[channel] = deque()
+        self._window_bytes[channel] = 0
+        self._total_bytes[channel] = 0
+        self._total_packets[channel] = 0
+
+    def _evict(self, channel:str, now:float):
+        """
+        Drops a channel's packets that have fallen out of the window
+        Args:
+            channel (str): The channel name
+            now (float): The current time, in seconds since epoch
+        """
+        # Extract the channel's queue
+        recent = self._recent[channel]
+        
+        # Drop packets that are older than the window
+        cutoff = now - self._window
+        while recent and recent[0][0] <= cutoff: # while the oldest packet is older than the window
+            timestamp, length = recent.popleft() # pop the oldest packet
+            self._window_bytes[channel] -= length # update the window's byte count
+
+    def update(self, info:PacketInfo, channel:str):
+        """
+        Records one packet
+        Args:
+            info (PacketInfo): The packet, as yielded by `iter_packets`
+            channel (str): Its channel, as yielded by `iter_packets`
+        """
+        with self._lock:
+            # Add channel if needed
+            if channel not in self._recent:
+                self._add_channel(channel)
+            
+            # Update statistics
+            if self._latest is None or info.timestamp > self._latest:
+                self._latest = info.timestamp
+            self._total_bytes[channel] += info.length
+            self._total_packets[channel] += 1
+
+            # A packet already older than the window (badly out of order) only counts towards the totals
+            if info.timestamp > self._latest - self._window:
+                self._recent[channel].append((info.timestamp, info.length))
+                self._window_bytes[channel] += info.length
+            self._evict(channel, self._latest)
+
+    def snapshot(self, now:float|None=None) -> dict[str,ChannelStats]:
+        """
+        Gets the current statistics of every channel
+        Args:
+            now (float|None): The current time, in seconds since epoch.
+                For a live capture, pass `time.time()` so that a channel's rate falls to 0 when it goes quiet.
+                Leave it as None for a pcap file, where the newest packet's timestamp is used
+        Returns:
+            dict[str,ChannelStats]: Channel name -> its statistics
+        """
+        with self._lock:
+            # Default the current time if needed
+            if now is None:
+                now = self._latest
+            
+            # Determine the statistics for each channel
+            stats = {}
+            for channel in self._recent:
+                # Evict packets
+                if now is not None:
+                    self._evict(channel, now)
+                
+                # Compute the statistics
+                stats[channel] = ChannelStats(
+                    bits_per_second = self._window_bytes[channel] * 8 / self._window,
+                    packets_per_second = len(self._recent[channel]) / self._window,
+                    total_bytes = self._total_bytes[channel],
+                    total_packets = self._total_packets[channel],
+                )
+            return stats
 
 # MAIN ================================
 

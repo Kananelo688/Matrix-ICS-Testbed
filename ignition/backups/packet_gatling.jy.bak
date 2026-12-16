@@ -33,6 +33,7 @@ import json
 from java.util import Date
 from system.db import runPrepUpdate
 from system.util import getGlobals
+import threading
 
 # CONSTANTS ================================
 
@@ -62,8 +63,9 @@ _IDX_DEFAULT = 1  # index of default value, in above
 _DB_CONN = "MATRIX_Historian_Connection"
 _TABLE = "packet_capture"
 
-# Key of Last Timestamp in Globals
-_STATE_KEY = "subms_event_last_ts_ms"
+# Global variables
+_STATE_KEY = "subms_event_last_ts_ms" # key of last timestamp in globals
+_LOCK_KEY = "subms_event_lock" # key of threading lock in globals
 
 # SQL statement (the same for every row, so it's built once)
 _COLUMNS = ["idx", "channel"] + [entry[_IDX_KEY] for entry in _FIELDS]
@@ -80,15 +82,19 @@ def _next_synthetic_ts(step_ms=1):
     Returns:
         The next timestamp
     """
-    # Get previous synthetic timestamp
     global_vars = getGlobals()
-    last_ts = global_vars.get(_STATE_KEY)
-    if last_ts is None:  # if the timestamp hasn't been initialised yet (after Gateway or Script reset)
-        last_ts = long(system.date.toMillis(system.date.now()))
-
-    # Determine, record, and return the next timestamp
-    next_ts = long(last_ts) + long(step_ms)
-    global_vars[_STATE_KEY] = next_ts
+    lock = global_vars.setdefault(_LOCK_KEY, threading.Lock())
+    with lock:
+    	# Get previous synthetic timestamp
+        last_ts = global_vars.get(_STATE_KEY)
+        if last_ts is None:  # if the timestamp hasn't been initialised yet (after Gateway or Script reset)
+            last_ts = long(system.date.toMillis(system.date.now()))
+    
+        # Determine and record the next timestamp
+        next_ts = long(last_ts) + long(step_ms)
+        global_vars[_STATE_KEY] = next_ts
+    
+    # Return
     return Date(next_ts)
 
 def _extract_fields(packet_json):
@@ -135,15 +141,25 @@ def ingest_array(channel, input_array):
         return
     _LOGGER.info("(%s | 2/3) %d items extracted" % (str(channel), len(items)))
 
-    # Insert each packet
-    inserted = 0
+    # Parse each packet
+    rows = []
     for packet_json in items:
         try:
             fields = _extract_fields(packet_json)
         except Exception as e:
             _LOGGER.error("(%s) Skipping bad packet string (%s): %s" % (str(channel), str(e), repr(packet_json)))
             continue
-        synth_ts = _next_synthetic_ts()
-        runPrepUpdate(_SQL, [synth_ts, str(channel)] + fields, database=_DB_CONN)
-        inserted += 1
+        rows.append([_next_synthetic_ts(), str(channel)] + fields)
+
+	# Insert packets in chunks
+    one_row = "(" + ", ".join(["?"] * len(_COLUMNS)) + ")"
+    chunk_size = 70  # safe for SQLite; try 500 on PostgreSQL
+    inserted = 0
+    for i in range(0, len(rows), chunk_size):
+        chunk = rows[i:i + chunk_size]
+        sql = "INSERT INTO %s (%s) VALUES %s" % (
+            _TABLE, ", ".join(_COLUMNS), ", ".join([one_row] * len(chunk)))
+        params = [value for row in chunk for value in row]
+        runPrepUpdate(sql, params, database=_DB_CONN)
+        inserted += len(chunk)
     _LOGGER.info("(%s | 3/3) Inserted %d of %d packets" % (str(channel), inserted, len(items)))

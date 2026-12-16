@@ -57,11 +57,12 @@ import packet_parser as pp
 
 # CONSTANTS ================================
 
-_ENDPOINT_URL = "opc.tcp://0.0.0.0:4841/net_traff_opcua/"
+_ENDPOINT_URL = "opc.tcp://192.168.1.3:4841/net_traff_opcua/"
 _NAMESPACE_URI = "urn:uct_eee_matrix:net_traff_opcua"
 _BATCH_SIZE = 100 # size of buffer for OPC-UA nodes
 _FLUSH_TIMEOUT = 5.0 # maximum time in seconds for a partially filled batch to wait, until it's flushed
 _CHECK_INTERVAL = 0.5 # how often to check for timeouts when no packets arrive, in seconds
+_STATS_WINDOW = 1.0 # time window in seconds for statistics calculations
 
 # HELPER FUNCTIONS ================================
 
@@ -117,18 +118,31 @@ async def main():
     server.set_endpoint(_ENDPOINT_URL)
     idx = await server.register_namespace(_NAMESPACE_URI)
 
-    # Create channels (variable nodes)
-    channels_obj = await server.nodes.objects.add_object(idx, "Channels")
+    # Create "Channels" folder
+    packets_obj = await server.nodes.objects.add_object(idx, "Packets")
     buffers = {} # channel name -> list of JSON strings (placeholder batching)
-    variables = {} # channel name -> variable node
+    channel_var = {} # channel name -> variable node
     first_seen = {} # channel name -> time when the oldest buffered packet arrived
     for channel in pp.get_channels():
         buffers[channel] = []
-        variables[channel] = await channels_obj.add_variable(
+        channel_var[channel] = await packets_obj.add_variable(
             idx,
-            channel,
+            "pcap "+channel,
             ua.Variant([], ua.VariantType.String) # initially an empty array of strings
         )
+    
+    # Create "Network" folder
+    network_obj = await server.nodes.objects.add_object(idx, "Network")
+    network_bps = {} # channel name -> variable node (bits per second)
+    for channel in pp.get_channels():
+        network_bps[channel] = await network_obj.add_variable(
+            idx,
+            "kbps "+channel,
+            0.0,
+            ua.VariantType.Float
+        )
+    stats_tracker = pp.FlowTracker(window=_STATS_WINDOW) # tracker to accumulate statistics for the network traffic
+    prev_stats_timestamp = time.monotonic() # last time the statistics were published
 
     async def flush(channel:str):
         """
@@ -146,7 +160,7 @@ async def main():
 
         # Publish
         if batch: # the batch has elements
-            await variables[channel].write_value(ua.Variant(batch, ua.VariantType.String))
+            await channel_var[channel].write_value(ua.Variant(batch, ua.VariantType.String))
             print(f"Published {len(batch)} packets to channel '{channel}'")
 
     try:
@@ -168,6 +182,8 @@ async def main():
                 # Handle new packet
                 if item is not False: # if a packet arrived in this iteration
                     packet, channel = item
+                    
+                    # Add the packet to the buffer
                     if not buffers[channel]: # first packet of a new batch
                         first_seen[channel] = time.monotonic()
                     buffers[channel].append(_to_json(packet))
@@ -175,12 +191,23 @@ async def main():
                     # If the buffer is full
                     if len(buffers[channel]) >= _BATCH_SIZE:
                         await flush(channel)
+                    
+                    # Add to the statistcs tracker
+                    stats_tracker.update(packet, channel)
 
                 # Publish any batch whose oldest packet has waited too long
                 now = time.monotonic()
                 for channel, t0 in list(first_seen.items()):
                     if now - t0 >= _FLUSH_TIMEOUT:
                         await flush(channel)
+                
+                # Publish the statistics for each channel, if enough time has passed
+                now = time.time()
+                if now - prev_stats_timestamp >= _STATS_WINDOW:
+                    snapshot = stats_tracker.snapshot(now)
+                    for channel, stats in snapshot.items():
+                        await network_bps[channel].write_value(ua.Variant(stats.bits_per_second/1000, ua.VariantType.Float))
+                    prev_stats_timestamp = now
 
     finally:
         nm.stop_packet_capture(dumpcap_handler)

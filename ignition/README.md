@@ -23,7 +23,8 @@ ignition/
 ┣━ graphics/ # graphical resources
 ┣━ clear_db.py # clears tables from the database
 ┣━ matrix_historian_sqlite.db # the database used by the Historian (git-excluded)
-┗━ README.md # this file
+┣━ README.md # this file
+┗━ requirements_ignition.txt # python dependencies for some of the modules here
 ```
 
 # Modules

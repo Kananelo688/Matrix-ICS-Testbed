@@ -50,14 +50,21 @@ Author : MATRIX / Intelligent Connectivity Group - UCT
 
 # External
 import argparse
-import sqlite3
+import psycopg
 
-# TYPES ================================
+# Internal
+from secrets import DB_PASSWORD
 
 # CONSTANTS ================================
 
 _PACKET_CAPTURE_TABLE = "packet_capture"
-_DB_FILEPATH = "ignition/matrix_historian_sqlite.db" #"ignition/matrix_historian_sqlite.db"
+_CONN_PARAMS = {
+    "dbname": "matrix_historian_db",
+    "user": "postgres",
+    "password": DB_PASSWORD,
+    "host": "192.168.100.2",
+    "port": "5432"
+}
 
 # HELPER FUNCTIONS ================================
 
@@ -94,12 +101,12 @@ def clear_table(table:str=_PACKET_CAPTURE_TABLE) -> int:
         try:
             
             # Validate
-            with sqlite3.connect(_DB_FILEPATH) as conn:
+            with psycopg.connect(**_CONN_PARAMS) as conn:
                 # Get cursor
                 cursor = conn.cursor()
                 
                 # Get all table names
-                cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+                cursor.execute("SELECT tablename FROM pg_tables WHERE schemaname='public';")
                 table_names = [row[0] for row in cursor.fetchall()]
                 
                 # Validate
@@ -107,7 +114,7 @@ def clear_table(table:str=_PACKET_CAPTURE_TABLE) -> int:
                     return 0
 
             # Delete entries
-            with sqlite3.connect(_DB_FILEPATH) as conn:
+            with psycopg.connect(**_CONN_PARAMS) as conn:
                 # Get a cursor
                 cursor = conn.cursor()
 
@@ -118,7 +125,7 @@ def clear_table(table:str=_PACKET_CAPTURE_TABLE) -> int:
                 return cursor.rowcount
             
             # Reduce file size
-            with sqlite3.connect(_DB_FILEPATH) as conn:
+            with psycopg.connect(**_CONN_PARAMS) as conn:
                 cursor = conn.cursor()
                 cursor.execute("VACUUM")
             
@@ -143,12 +150,12 @@ def count_rows(table:str=_PACKET_CAPTURE_TABLE) -> int:
         int: The number of rows
     """
     # Validate
-    with sqlite3.connect(_DB_FILEPATH) as conn:
+    with psycopg.connect(**_CONN_PARAMS) as conn:
         # Get cursor
         cursor = conn.cursor()
         
         # Get all table names
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+        cursor.execute("SELECT tablename FROM pg_tables WHERE schemaname='public';")
         table_names = [row[0] for row in cursor.fetchall()]
         
         # Validate
@@ -156,7 +163,7 @@ def count_rows(table:str=_PACKET_CAPTURE_TABLE) -> int:
             return 0
     
     # Count entries
-    with sqlite3.connect(_DB_FILEPATH) as conn:
+    with psycopg.connect(**_CONN_PARAMS) as conn:
         # Get cursor
         cursor = conn.cursor()
         
@@ -172,12 +179,12 @@ def list_tables() -> list[str]:
     Returns:
         list[str]: A list of table names
     """
-    with sqlite3.connect(_DB_FILEPATH) as conn:
+    with psycopg.connect(**_CONN_PARAMS) as conn:
         # Get cursor
         cursor = conn.cursor()
         
         # Get all table names
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+        cursor.execute("SELECT tablename FROM pg_tables WHERE schemaname='public';")
         table_names = [row[0] for row in cursor.fetchall()]
         
         return table_names

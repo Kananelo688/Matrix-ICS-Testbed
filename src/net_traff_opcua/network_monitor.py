@@ -6,7 +6,7 @@ MATRIX Testbed - Network Traffic OPC-UA Server
 
 OVERVIEW
     This module reads the network traffic on the TSW212 switch
-    via the switch's port 6, which is configured as a SPAN port
+    via the switch's port 7, which is configured as a SPAN port
     (all other ports are mirrored to this port). Packets are read
     using the `dumpcap` package, and saved to a `.pcap` file.
     This module can also, simultaneously, output the network log

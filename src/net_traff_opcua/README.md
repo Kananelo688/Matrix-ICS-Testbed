@@ -83,7 +83,7 @@ pip install -r src/net_traff_opcua/requirements_net_traff_opcua.txt
 
 ## Network Monitor
 ### Overview
-This module reads the network traffic on the TSW212 switch via the switch's port 6, which is configured as a SPAN port (all other ports are mirrored to this port). Packets are read using the `dumpcap` package, and saved to a `.pcap` file. This module can also, simultaneously, output the network log binaries, which can be piped to another module.
+This module reads the network traffic on the TSW212 switch via the switch's port 7, which is configured as a SPAN port (all other ports are mirrored to this port). Packets are read using the `dumpcap` package, and saved to a `.pcap` file. This module can also, simultaneously, output the network log binaries, which can be piped to another module.
 
 ### CLI Usage
 To run this module independently, use:
@@ -144,7 +144,7 @@ def stop_packet_capture(dumpcap_handle:subprocess.Popen):
 
 ## Packet Parser
 ### Overview
-This module converts a file or stream of network packets into values that can be converted to OPC-UA nodes. It also groups the packets into channels (source and destination combinations), where the list of channels are defined as a constant inside the source code. It does so by extracting the packet parameters using `dpkt`, and returning the packet information along with the name of its corresponding channel.
+This module converts a file or stream of network packets into values that can be converted to OPC-UA nodes. It also groups the packets into channels (source and destination combinations), where the list of channels is defined as a constant inside the source code. It does so by extracting the packet parameters using `dpkt`, and returning the packet information along with the name of its corresponding channel.
 
 ### CLI Usage
 To run this module on a `.pcap` file, you can use:
@@ -214,26 +214,36 @@ def iter_packets(reader) -> Iterator[tuple[PacketInfo,str]]:
     ...
 ```
 
+You can also make use of the `FlowTracker` class to get general statistics about the traffic of each channel.<br>
+This class currently supports the following statistics:
+- bits_per_second
+- packets_per_second
+- total_bytes
+- total_packets
+
 An example, when using `network_monitor.py`, is shown below
 ```python
-"""
-Example program
-"""
-
+import time
 import network_monitor as nm
 import packet_parser as pp
 
 handler = nm.start_packet_capture(iface, "results/run1.pcap", "results/run1_dumpcap.log", stream=True) # get live packet stream
 no_file, reader = pp.open_packet_source(stream=handler.stream) # handler.stream is the tee'd `dumpcap` stdout
 print("Channels: ", ", ".join(pp.get_channels()))
+tracker = pp.FlowTracker(window=1.0)
 
 try:
     for packet, channel in pp.iter_packets(reader):
-        # blocks until a packet is available
+        # This loop blocks until a packet is available
+        tracker.update(packet, channel)
+        # Print some packet information
         print(channel, packet.timestamp, packet.length)
+        # Print the updated flow information
+        for name, stats in tracker.snapshot(now=time.time()).items():
+            print(name, f"{stats.bits_per_second/1e3:.1f} kbit/s")
 except KeyboardInterrupt:
     pass
 finally:
-    nm.stop_packet_capture(h)
-    # note that `no_file` isn't a file pointer, so it doesn't have to be closed
+    nm.stop_packet_capture(handler)
+    # Note that `no_file` isn't a file pointer, so it doesn't have to be closed
 ```
